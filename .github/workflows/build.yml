@@ -1,18 +1,25 @@
-
 name: Build Hesabdari APK
 
 on:
   push:
     branches:
       - main
+    paths:
+      - '*.zip'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: build-hesabdari
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -22,13 +29,11 @@ jobs:
         id: zip
         shell: bash
         run: |
-          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" | head -n 1)
-
+          ZIP_FILE=$(ls ./*.zip 2>/dev/null | head -n 1)
           if [ -z "$ZIP_FILE" ]; then
             echo "ERROR: No ZIP file found in repository root"
             exit 1
           fi
-
           echo "Found ZIP: $ZIP_FILE"
           echo "zip_file=$ZIP_FILE" >> "$GITHUB_OUTPUT"
 
@@ -37,6 +42,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+
+      - name: Cache Android SDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/cache
+            ~/.android/build-cache
+          key: android-sdk-${{ runner.os }}-v1
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -47,21 +61,18 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.5'
+          cache-read-only: false
 
       - name: Extract project ZIP
         shell: bash
         run: |
           mkdir -p extracted
           unzip -q "${{ steps.zip.outputs.zip_file }}" -d extracted
-
-          echo "Checking Android project files..."
-
           if [ ! -f extracted/settings.gradle ] && [ ! -f extracted/settings.gradle.kts ]; then
             echo "ERROR: settings.gradle not found"
             find extracted -maxdepth 3 -type f | head -n 80
             exit 1
           fi
-
           if [ ! -f extracted/app/build.gradle ] && [ ! -f extracted/app/build.gradle.kts ]; then
             echo "ERROR: app/build.gradle not found"
             find extracted -maxdepth 3 -type f | head -n 80
@@ -70,9 +81,8 @@ jobs:
 
       - name: Build Android APK
         shell: bash
-        run: |
-          cd extracted
-          gradle assembleDebug --no-daemon
+        working-directory: extracted
+        run: gradle assembleDebug --build-cache --parallel --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -80,3 +90,4 @@ jobs:
           name: Hesabdari-APK
           path: extracted/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 7
